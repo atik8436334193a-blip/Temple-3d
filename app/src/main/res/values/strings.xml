@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Legends of the Lost Temple</string>
+    <string name="loading_temple_world">Preparing Temple World…</string>
+    <string name="error_load_title">Unable to Load Game</string>
+    <string name="error_load_message">The 3D temple engine encountered an error while starting. Tap below to reload.</string>
+    <string name="action_retry">Reload Temple</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_pause">Pause game</string>
+    <string name="cd_settings">Settings</string>
+    <string name="cd_powerup_trigger">Trigger equipped power-up</string>
+    <string name="cd_character_preview">Interactive 3D character preview</string>
+</resources>

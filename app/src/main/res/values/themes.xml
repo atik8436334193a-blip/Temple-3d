@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LegendsOfTheLostTemple" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/temple_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+
+    <color name="temple_background">#0C0F0D</color>
+</resources>
