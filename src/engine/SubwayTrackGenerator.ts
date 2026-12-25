@@ -51,18 +51,29 @@ function isPowerOfTwo(n: number): boolean {
   return Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0;
 }
 
+function shouldAvoidMipmaps(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /; wv\)|\bAndroid\b/i.test(navigator.userAgent);
+}
+
 function configureTexture(tex: THREE.Texture | null | undefined, maxAnisotropy: number, isColor: boolean): void {
   if (!tex) return;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  const img = tex.image as { width?: number; height?: number } | null | undefined;
-  const w = img?.width ?? 0;
-  const h = img?.height ?? 0;
-  if (w > 0 && h > 0 && (!isPowerOfTwo(w) || !isPowerOfTwo(h))) {
+  const img = tex.image as
+    | { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number }
+    | null
+    | undefined;
+  const w = img?.naturalWidth || img?.width || 0;
+  const h = img?.naturalHeight || img?.height || 0;
+  const isNpotOrEmpty = w <= 0 || h <= 0 || !isPowerOfTwo(w) || !isPowerOfTwo(h);
+  if (isNpotOrEmpty || shouldAvoidMipmaps()) {
     tex.generateMipmaps = false;
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
+    if (isNpotOrEmpty) {
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+    }
     tex.anisotropy = 1;
   } else {
     tex.anisotropy = Math.max(1, Math.min(4, maxAnisotropy));
@@ -444,18 +455,21 @@ export class SubwayTrackGenerator {
     return this.assetsReady && cachedSubwayResolved !== null;
   }
 
+  private loadPromise: Promise<void> | null = null;
+
   /**
    * Triggers lazy one-time GLB loading when the user first selects/previews Subway Rush.
+   * Returns a Promise that resolves once ready (never rejects so boot stays crash-safe).
    */
-  public ensureLoaded(): void {
+  public ensureLoaded(): Promise<void> {
     if (cachedSubwayResolved) {
       this.assetsReady = true;
-      return;
+      return Promise.resolve();
     }
-    if (this.isLoading) return;
+    if (this.loadPromise) return this.loadPromise;
     this.isLoading = true;
 
-    loadSubwayAssetsOnce(this.hasSceneEnvironment, this.maxAnisotropy)
+    this.loadPromise = loadSubwayAssetsOnce(this.hasSceneEnvironment, this.maxAnisotropy)
       .then(() => {
         if (this.disposed) return;
         this.isLoading = false;
@@ -467,7 +481,9 @@ export class SubwayTrackGenerator {
       })
       .catch(() => {
         this.isLoading = false;
+        this.loadPromise = null;
       });
+    return this.loadPromise;
   }
 
   public initMenuTrack(coins?: CoinManager): void {

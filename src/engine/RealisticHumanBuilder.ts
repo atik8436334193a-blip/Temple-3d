@@ -1591,7 +1591,16 @@ export class RealisticHumanBuilder {
     }
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
-    tex.anisotropy = this.maxAnisotropy;
+    const avoidMipmaps =
+      typeof navigator !== 'undefined' && /; wv\)|\bAndroid\b/i.test(navigator.userAgent);
+    if (avoidMipmaps) {
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = 1;
+    } else {
+      tex.anisotropy = Math.min(4, this.maxAnisotropy);
+    }
     return tex;
   }
 

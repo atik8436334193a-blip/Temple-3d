@@ -95,6 +95,10 @@ export default function App() {
   const [lastRun, setLastRun] = useState<RunStats | null>(null);
   const [notifications, setNotifications] = useState<GameNotification[]>([]);
   const [webglError, setWebglError] = useState<string>('');
+  const [loadProgress, setLoadProgress] = useState<number>(0);
+  const [loadStage, setLoadStage] = useState<string>('Preparing Temple World');
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadFading, setLoadFading] = useState<boolean>(false);
 
   const pushNotifications = useCallback((items: GameNotification[]) => {
     if (items.length === 0) return;
@@ -105,13 +109,64 @@ export default function App() {
     }, 3600);
   }, []);
 
-  // Mount isolated WebGL Three.js GameEngine once so UI updates never tear down the 3D canvas
+  // Hand off seamlessly from the inline HTML splash and surface any early/runtime errors
+  useEffect(() => {
+    const bootErr = (window as unknown as { __TEMPLE_BOOT_ERROR__?: string }).__TEMPLE_BOOT_ERROR__;
+    if (bootErr) {
+      setLoadError(bootErr);
+    }
+    const prevOnError = window.onerror;
+    const prevOnRejection = window.onunhandledrejection;
+
+    window.onerror = (message) => {
+      const text = String(message || 'Unexpected error occurred.');
+      if (gameStateRef.current === 'LOADING') {
+        setLoadError(text);
+      } else {
+        setWebglError(text);
+      }
+      return false;
+    };
+    window.onunhandledrejection = (event) => {
+      const reason = event?.reason;
+      const text =
+        reason instanceof Error ? reason.message : String(reason || 'Unexpected async error.');
+      if (gameStateRef.current === 'LOADING') {
+        setLoadError(text);
+      } else {
+        setWebglError(text);
+      }
+    };
+
+    try {
+      console.timeEnd('page_start');
+      console.timeEnd('loading_start');
+    } catch {
+      // Ignore missing console timers
+    }
+
+    const splash = document.getElementById('initial-splash');
+    if (splash) {
+      splash.remove();
+    }
+
+    return () => {
+      window.onerror = prevOnError;
+      window.onunhandledrejection = prevOnRejection;
+    };
+  }, []);
+
+  // Mount isolated WebGL Three.js GameEngine once and wait for real async initialization
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
 
+    let cancelled = false;
+    let fadeTimer = 0;
+    let engine: GameEngine | null = null;
+
     try {
-      const engine = new GameEngine(host, saveRef.current, {
+      engine = new GameEngine(host, saveRef.current, {
         onHudUpdate: (snapshot) => setHud(snapshot),
         onRunEnded: (rawRun) => {
           const result = ProgressionManager.applyRunResults(saveRef.current, rawRun);
@@ -151,17 +206,55 @@ export default function App() {
             },
           ]);
         },
-        onWebglError: (msg) => setWebglError(msg),
+        onWebglError: (msg) => {
+          if (gameStateRef.current === 'LOADING' && msg) {
+            setLoadError(msg);
+          } else {
+            setWebglError(msg);
+          }
+        },
       });
 
       engine.audio.setExternalMusicActive(musicPlayer.getSnapshot().isPlaying);
       engineRef.current = engine;
+
+      const createdEngine = engine;
+      void createdEngine
+        .initialize(saveRef.current, (done, total, label) => {
+          if (cancelled) return;
+          const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+          setLoadProgress(pct);
+          setLoadStage(label);
+        })
+        .then(() => {
+          if (cancelled) return;
+          setLoadProgress(100);
+          setLoadFading(true);
+          createdEngine.setGameState('MENU');
+          createdEngine.startLoop();
+          fadeTimer = window.setTimeout(() => {
+            if (!cancelled) {
+              setGameState('MENU');
+            }
+          }, 260);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          const msg = err instanceof Error ? err.message : 'Unable to load temple world.';
+          setLoadError(msg);
+        });
+
       return () => {
-        engine.dispose();
+        cancelled = true;
+        window.clearTimeout(fadeTimer);
+        createdEngine.dispose();
         engineRef.current = null;
       };
-    } catch {
-      setWebglError('WebGL rendering is unavailable on this browser.');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'WebGL rendering is unavailable on this browser.';
+      setLoadError(msg);
+      setWebglError(msg);
     }
   }, [pushNotifications]);
 
@@ -181,11 +274,6 @@ export default function App() {
     save.selectedBiome,
     save.settings,
   ]);
-
-  const handleLoadingComplete = useCallback(() => {
-    setGameState('MENU');
-    engineRef.current?.setGameState('MENU');
-  }, []);
 
   const handleStartRun = useCallback((useHeadstart: boolean) => {
     let current = saveRef.current;
@@ -577,11 +665,16 @@ export default function App() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#0c0f0d]">
-      {/* Isolated Full-Bleed Three.js WebGL Viewport */}
-      <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
+      {/* Isolated Full-Bleed Three.js WebGL Viewport (hidden behind overlay until load reaches 100%) */}
+      <div
+        ref={canvasHostRef}
+        className={`absolute inset-0 h-full w-full ${
+          gameState === 'LOADING' && !loadFading ? 'invisible pointer-events-none' : 'visible'
+        }`}
+      />
 
-      {/* Graceful WebGL fallback notice if GPU context fails */}
-      {webglError && (
+      {/* Graceful WebGL fallback notice if GPU context fails after loading */}
+      {webglError && gameState !== 'LOADING' && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0d120e] p-6 text-center">
           <div className="temple-panel max-w-md rounded-2xl p-6">
             <h2 className="font-display text-xl font-bold text-[#f0c75e]">Graphics Context Notice</h2>
@@ -590,8 +683,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Loading Screen */}
-      {gameState === 'LOADING' && <LoadingScreen onComplete={handleLoadingComplete} />}
+      {/* Loading Screen (opaque gate until every asset, shader compile, and warm-up render complete) */}
+      {gameState === 'LOADING' && (
+        <LoadingScreen
+          progress={loadProgress}
+          stageLabel={loadStage}
+          error={loadError}
+          fading={loadFading}
+        />
+      )}
 
       {/* Main Menu over Live 3D Temple & Animated Explorer */}
       {gameState === 'MENU' && (

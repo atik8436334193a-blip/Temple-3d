@@ -78,20 +78,41 @@ export class PlayerController {
   private readonly sunTint = new THREE.Color(0xffe4b0);
   private loadToken = 0;
   private isDisposed = false;
+  private readyPromise: Promise<void> = Promise.resolve();
 
-  constructor(materials: MaterialLibrary, maxAnisotropy = 4) {
+  constructor(
+    materials: MaterialLibrary,
+    maxAnisotropy = 4,
+    initialCharacterId: CharacterId = 'explorer',
+    initialSkinId = 'explorer_classic',
+    initialCustomization?: CharacterCustomization,
+    initialOutfitId?: string
+  ) {
     this.materials = materials;
     this.maxAnisotropy = Math.max(1, maxAnisotropy);
     this.humanBuilder = new RealisticHumanBuilder(this.maxAnisotropy);
+    this.characterId = initialCharacterId;
+    this.skinId = initialSkinId;
+    this.customization = initialCustomization;
+    this.outfitId = initialOutfitId;
 
-    // Build emergency fallback rig kept hidden while local GLB loads (~30ms) so zero procedural flash occurs
+    // Build emergency fallback rig kept hidden while local GLB loads so zero procedural flash occurs
     this.rig = this.buildHumanModel(this.characterId, this.skinId);
     this.rig.root.visible = false;
     this.group.add(this.rig.root);
     this.animator.bindRig(this.rig);
 
-    this.appearanceKey = `${this.characterId}|${this.skinId}|{}|`;
-    this.mountRealisticGltfHuman(this.characterId, this.skinId, this.customization, this.outfitId);
+    this.appearanceKey = `${this.characterId}|${this.skinId}|${JSON.stringify(this.customization || {})}|${this.outfitId || ''}`;
+    this.readyPromise = this.mountRealisticGltfHuman(
+      this.characterId,
+      this.skinId,
+      this.customization,
+      this.outfitId
+    );
+  }
+
+  public waitForReady(): Promise<void> {
+    return this.readyPromise;
   }
 
   /**
@@ -142,10 +163,10 @@ export class PlayerController {
     skinId: string,
     customization?: CharacterCustomization,
     outfitId?: string
-  ): void {
+  ): Promise<void> {
     const token = ++this.loadToken;
     const gender = getCharacterById(charId).gender || 'male';
-    preloadRealisticHumanAssets(gender, charId)
+    return preloadRealisticHumanAssets(gender, charId)
       .then((assets) => {
         if (this.isDisposed || token !== this.loadToken) return;
 
@@ -206,7 +227,7 @@ export class PlayerController {
     if (nextKey === this.appearanceKey) return;
     this.appearanceKey = nextKey;
 
-    this.mountRealisticGltfHuman(characterId, skinId, customization, outfitId);
+    this.readyPromise = this.mountRealisticGltfHuman(characterId, skinId, customization, outfitId);
   }
 
   public resetForRun(): void {

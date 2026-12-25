@@ -521,7 +521,7 @@ export class TrackGenerator {
     parent.add(tree);
   }
 
-  private clearAll(): void {
+  public clearAll(): void {
     for (const seg of this.segments) {
       this.group.remove(seg.group);
     }

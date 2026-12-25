@@ -24,17 +24,28 @@ function isPowerOfTwo(n: number): boolean {
   return Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0;
 }
 
+function shouldAvoidMipmaps(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /; wv\)|\bAndroid\b/i.test(navigator.userAgent);
+}
+
 function configureTextureFiltering(tex: THREE.Texture | null | undefined, maxAnisotropy: number): void {
   if (!tex) return;
-  const img = tex.image as { width?: number; height?: number } | null | undefined;
-  const w = img?.width ?? 0;
-  const h = img?.height ?? 0;
-  if (w > 0 && h > 0 && (!isPowerOfTwo(w) || !isPowerOfTwo(h))) {
+  const img = tex.image as
+    | { width?: number; height?: number; naturalWidth?: number; naturalHeight?: number }
+    | null
+    | undefined;
+  const w = img?.naturalWidth || img?.width || 0;
+  const h = img?.naturalHeight || img?.height || 0;
+  const isNpotOrEmpty = w <= 0 || h <= 0 || !isPowerOfTwo(w) || !isPowerOfTwo(h);
+  if (isNpotOrEmpty || shouldAvoidMipmaps()) {
     tex.generateMipmaps = false;
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
+    if (isNpotOrEmpty) {
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+    }
     tex.anisotropy = 1;
   } else {
     tex.anisotropy = Math.max(1, Math.min(4, maxAnisotropy));
@@ -145,8 +156,13 @@ export class CoinManager {
   private spinAngle = 0;
   private template: THREE.Group | null = null;
   private disposed = false;
+  private readonly hasSceneEnvironment: boolean;
+  private readonly maxAnisotropy: number;
+  private loadPromise: Promise<void> | null = null;
 
   constructor(hasSceneEnvironment = true, maxAnisotropy = 4) {
+    this.hasSceneEnvironment = hasSceneEnvironment;
+    this.maxAnisotropy = maxAnisotropy;
     this.group = new THREE.Group();
     this.group.name = 'coins_group';
 
@@ -162,21 +178,33 @@ export class CoinManager {
         visual: null,
       });
     }
+  }
 
-    loadCoinTemplateOnce(hasSceneEnvironment, maxAnisotropy)
-      .then((template) => {
-        if (this.disposed) return;
-        this.template = template;
-        for (let i = 0; i < MAX_COINS; i++) {
-          const c = this.coins[i];
-          if (c.active) {
-            this.syncCoinVisual(c);
+  public ensureLoaded(): Promise<void> {
+    if (this.template) return Promise.resolve();
+    if (!this.loadPromise) {
+      this.loadPromise = loadCoinTemplateOnce(this.hasSceneEnvironment, this.maxAnisotropy)
+        .then((template) => {
+          if (this.disposed) return;
+          this.template = template;
+          // Pre-allocate an initial pool of hidden clones during loading so no hitch occurs mid-run
+          const warmCount = Math.min(MAX_COINS, 48);
+          for (let i = 0; i < warmCount; i++) {
+            this.ensureVisual(this.coins[i]);
           }
-        }
-      })
-      .catch((err) => {
-        console.error('Failed to load gold dragon coin GLB:', err);
-      });
+          for (let i = 0; i < MAX_COINS; i++) {
+            const c = this.coins[i];
+            if (c.active) {
+              this.syncCoinVisual(c);
+            }
+          }
+        })
+        .catch((err) => {
+          this.loadPromise = null;
+          console.error('Failed to load gold dragon coin GLB:', err);
+        });
+    }
+    return this.loadPromise;
   }
 
   private ensureVisual(c: CoinInstance): THREE.Group | null {

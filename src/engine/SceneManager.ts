@@ -144,23 +144,22 @@ export class SceneManager {
   }
 
   public applyShadowQuality(quality: GraphicsQuality, renderer: THREE.WebGLRenderer): void {
-    if (this.isSoftwareGl) {
+    const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const lowEndDevice = cores <= 2 || dpr < 1.0;
+    if (this.isSoftwareGl || lowEndDevice || quality === 'low') {
       renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
       return;
     }
-    if (quality === 'low') {
-      renderer.shadowMap.enabled = false;
-      this.sunLight.castShadow = false;
-    } else {
-      renderer.shadowMap.enabled = true;
-      this.sunLight.castShadow = true;
-      const sz = quality === 'high' ? 2048 : 1024;
-      if (this.sunLight.shadow.mapSize.width !== sz) {
-        this.sunLight.shadow.mapSize.set(sz, sz);
-        this.sunLight.shadow.map?.dispose();
-        this.sunLight.shadow.map = null;
-      }
+    renderer.shadowMap.enabled = true;
+    this.sunLight.castShadow = true;
+    // Cap shadow map resolution at 1024 on mobile GPUs (never 2048)
+    const sz = quality === 'high' ? 1024 : 512;
+    if (this.sunLight.shadow.mapSize.width !== sz) {
+      this.sunLight.shadow.mapSize.set(sz, sz);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
     }
   }
 

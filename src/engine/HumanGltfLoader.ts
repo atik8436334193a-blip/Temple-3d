@@ -49,9 +49,15 @@ function isPowerOfTwo(n: number): boolean {
   return Number.isInteger(n) && n > 0 && (n & (n - 1)) === 0;
 }
 
+function shouldAvoidMipmaps(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /; wv\)|\bAndroid\b/i.test(navigator.userAgent);
+}
+
 /**
  * Sanitizes GLB textures for strict Android GLES2/WebGL decoders so non-power-of-two textures
- * (e.g. 1024x1021 or 512x510 headwear maps) never trigger glGenerateMipmap GL_INVALID_VALUE errors.
+ * (e.g. 1024x1021 or 512x510 headwear maps) and WebView mipmap generation never trigger
+ * glGenerateMipmap GL_INVALID_VALUE errors.
  */
 function sanitizeTextureForWebGL(tex: THREE.Texture | null | undefined, maxAnisotropy = 1): void {
   if (!tex) return;
@@ -61,12 +67,15 @@ function sanitizeTextureForWebGL(tex: THREE.Texture | null | undefined, maxAniso
     | undefined;
   const w = img?.naturalWidth || img?.width || 0;
   const h = img?.naturalHeight || img?.height || 0;
-  if (!isPowerOfTwo(w) || !isPowerOfTwo(h)) {
+  const isNpotOrEmpty = !isPowerOfTwo(w) || !isPowerOfTwo(h);
+  if (isNpotOrEmpty || shouldAvoidMipmaps()) {
     tex.generateMipmaps = false;
     tex.minFilter = THREE.LinearFilter;
     tex.magFilter = THREE.LinearFilter;
-    tex.wrapS = THREE.ClampToEdgeWrapping;
-    tex.wrapT = THREE.ClampToEdgeWrapping;
+    if (isNpotOrEmpty) {
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+    }
     tex.anisotropy = 1;
     tex.needsUpdate = true;
     return;

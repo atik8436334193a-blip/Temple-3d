@@ -48,26 +48,49 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+function yieldToFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(done);
+      // Fallback ensures backgrounded/throttled WebViews never stall loading
+      window.setTimeout(done, 48);
+    } else {
+      window.setTimeout(done, 0);
+    }
+  });
+}
+
+function getMobileDprCap(qualityCap = 1.5): number {
+  const raw = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  return Math.min(raw, qualityCap, 1.5);
+}
+
 /**
  * Core real-time Three.js 3D Endless Runner Engine.
- * Orchestrates rendering, software-WebGL pacing, delta-time physics, procedural world generation,
- * collisions, power-ups, hitstop, camera chase, and audio feedback.
+ * Orchestrates async preloading, shader compilation, warm-up rendering, software-WebGL pacing,
+ * delta-time physics, world generation, collisions, power-ups, hitstop, camera chase, and audio.
  */
 export class GameEngine {
   private readonly container: HTMLElement;
   private readonly callbacks: EngineCallbacks;
   private readonly isSoftwareGl: boolean;
   private readonly renderer: THREE.WebGLRenderer;
-  private readonly sceneManager: SceneManager;
-  private readonly materials: MaterialLibrary;
-  private readonly cameraController: CameraController;
-  private readonly player: PlayerController;
-  private readonly track: TrackGenerator;
-  private readonly subwayTrack: SubwayTrackGenerator;
-  private readonly obstacles: ObstacleManager;
-  private readonly coins: CoinManager;
-  private readonly powerUps: PowerUpManager;
-  private readonly particles: ParticleSystem;
+  private sceneManager!: SceneManager;
+  private materials!: MaterialLibrary;
+  private cameraController!: CameraController;
+  private player!: PlayerController;
+  private track!: TrackGenerator;
+  private subwayTrack!: SubwayTrackGenerator;
+  private obstacles!: ObstacleManager;
+  private coins!: CoinManager;
+  private powerUps!: PowerUpManager;
+  private particles!: ParticleSystem;
   public readonly input: InputManager;
   public readonly audio: AudioManager;
 
@@ -76,6 +99,11 @@ export class GameEngine {
   private activeBiomeId: BiomeId = 'jungle_temple';
   private lastMenuBiomeId: BiomeId | null = null;
   private isDisposed = false;
+  private isInitialized = false;
+  private loopStarted = false;
+  private contextLost = false;
+  private pageHidden = false;
+  private firstFrameLogged = false;
   private frameId = 0;
   private lastTimestamp = 0;
   private hudEmitAccum = 0;
@@ -110,6 +138,7 @@ export class GameEngine {
   private readonly onResizeBound: () => void;
   private readonly onContextLostBound: (e: Event) => void;
   private readonly onContextRestoredBound: () => void;
+  private readonly onVisibilityChangeBound: () => void;
 
   constructor(container: HTMLElement, initialSave: SaveData, callbacks: EngineCallbacks) {
     this.container = container;
@@ -118,15 +147,18 @@ export class GameEngine {
     this.activeBiomeId = initialSave.selectedBiome;
     this.isSoftwareGl = detectSoftwareWebGL();
 
+    const lowEndDevice =
+      (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4) <= 2;
+
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !lowEndDevice,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : getMobileDprCap(1.5));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !lowEndDevice;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const w = Math.max(1, container.clientWidth || window.innerWidth);
@@ -139,29 +171,199 @@ export class GameEngine {
     container.appendChild(this.renderer.domElement);
 
     this.audio = new AudioManager();
-    this.audio.applySettings(initialSave.settings);
-
-    const maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
-    this.materials = new MaterialLibrary(maxAnisotropy);
-    this.sceneManager = new SceneManager(this.renderer, this.isSoftwareGl);
-    this.cameraController = new CameraController(w / h);
-    this.player = new PlayerController(this.materials, maxAnisotropy);
-    this.track = new TrackGenerator(this.materials);
-    this.subwayTrack = new SubwayTrackGenerator(Boolean(this.sceneManager.scene.environment), maxAnisotropy);
-    this.obstacles = new ObstacleManager(this.materials);
-    this.coins = new CoinManager(Boolean(this.sceneManager.scene.environment), maxAnisotropy);
-    this.powerUps = new PowerUpManager();
-    this.particles = new ParticleSystem(this.materials);
     this.input = new InputManager();
 
-    this.sceneManager.scene.add(this.track.group);
-    this.sceneManager.scene.add(this.subwayTrack.group);
-    this.sceneManager.scene.add(this.obstacles.group);
-    this.sceneManager.scene.add(this.coins.group);
-    this.sceneManager.scene.add(this.powerUps.group);
-    this.sceneManager.scene.add(this.particles.group);
-    this.sceneManager.scene.add(this.player.group);
+    this.onResizeBound = () => this.handleResize();
+    this.onContextLostBound = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+      this.cancelScheduledFrame();
+      this.callbacks.onWebglError('Graphics context lost. Restoring scene...');
+    };
+    this.onContextRestoredBound = () => {
+      this.contextLost = false;
+      try {
+        if (this.isInitialized) {
+          this.sceneManager.applyBiome(getBiomeById(this.activeBiomeId), this.materials);
+          this.syncPlayerSkinLighting();
+          this.renderer.compile(this.sceneManager.scene, this.cameraController.camera);
+          this.renderer.render(this.sceneManager.scene, this.cameraController.camera);
+        }
+        this.callbacks.onWebglError('');
+        this.lastTimestamp = performance.now();
+        if (this.loopStarted && !this.pageHidden && !this.isDisposed) {
+          this.scheduleNextFrame();
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to restore graphics context.';
+        this.callbacks.onWebglError(message);
+      }
+    };
+    this.onVisibilityChangeBound = () => {
+      this.pageHidden = typeof document !== 'undefined' && document.hidden;
+      if (this.pageHidden) {
+        this.cancelScheduledFrame();
+      } else if (this.loopStarted && !this.contextLost && !this.isDisposed) {
+        this.lastTimestamp = performance.now();
+        this.scheduleNextFrame();
+      }
+    };
 
+    window.addEventListener('resize', this.onResizeBound);
+    document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
+  }
+
+  public async initialize(
+    initialSave: SaveData,
+    onProgress: (done: number, total: number, label: string) => void
+  ): Promise<void> {
+    if (this.isInitialized || this.isDisposed) return;
+
+    const totalSteps = 11;
+    let done = 0;
+    const report = async (label: string) => {
+      done += 1;
+      onProgress(done, totalSteps, label);
+      await yieldToFrame();
+    };
+
+    try {
+      this.save = initialSave;
+      this.activeBiomeId = initialSave.selectedBiome;
+      const w = Math.max(1, this.container.clientWidth || window.innerWidth);
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      const maxAnisotropy = Math.min(4, Math.max(1, this.renderer.capabilities.getMaxAnisotropy()));
+
+      // 1. Renderer & GPU limits confirmed
+      await report('Preparing Temple World');
+
+      // 2. Shared procedural textures & materials
+      this.materials = new MaterialLibrary(maxAnisotropy);
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 3. Scene, sky dome, lighting & camera
+      this.sceneManager = new SceneManager(this.renderer, this.isSoftwareGl);
+      this.cameraController = new CameraController(w / h);
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 4. Audio settings
+      this.audio.applySettings(initialSave.settings);
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 5. Track generators (only active biome will be populated)
+      this.track = new TrackGenerator(this.materials);
+      this.subwayTrack = new SubwayTrackGenerator(
+        Boolean(this.sceneManager.scene.environment),
+        maxAnisotropy
+      );
+      this.sceneManager.scene.add(this.track.group);
+      this.sceneManager.scene.add(this.subwayTrack.group);
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 6. Obstacles, power-ups & particle pools
+      this.obstacles = new ObstacleManager(this.materials);
+      this.powerUps = new PowerUpManager();
+      this.particles = new ParticleSystem(this.materials);
+      this.sceneManager.scene.add(this.obstacles.group);
+      this.sceneManager.scene.add(this.powerUps.group);
+      this.sceneManager.scene.add(this.particles.group);
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 7. Coin 3D model & pool preload
+      this.coins = new CoinManager(Boolean(this.sceneManager.scene.environment), maxAnisotropy);
+      this.sceneManager.scene.add(this.coins.group);
+      await this.coins.ensureLoaded();
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 8. Active biome assets (only preload Subway GLB if it is the selected world)
+      if (this.isSubwayActive()) {
+        await this.subwayTrack.ensureLoaded();
+      }
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 9. Selected player 3D character GLB & motion-capture animations
+      const skinId = initialSave.selectedSkins[initialSave.selectedCharacter] || '';
+      const custom = initialSave.characterCustomizations?.[initialSave.selectedCharacter];
+      const outfitId = initialSave.equippedOutfits?.[initialSave.selectedCharacter];
+      this.player = new PlayerController(
+        this.materials,
+        maxAnisotropy,
+        initialSave.selectedCharacter,
+        skinId,
+        custom,
+        outfitId
+      );
+      this.sceneManager.scene.add(this.player.group);
+      this.wirePlayerCallbacks();
+      await this.player.waitForReady();
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 10. Assemble active world vista, lights & compile ALL shaders
+      this.applySaveConfigInternal(initialSave);
+      this.syncActiveWorldVisibility(this.activeBiomeId);
+      this.initMenuTrackForActiveWorld();
+      this.player.resetForRun();
+      this.player.updateMenuIdle(0.016);
+      this.coins.updatePreview(0.016);
+      this.sceneManager.followPlayer(0);
+      this.cameraController.updateMenu(0.016, this.player.group.position);
+      this.particles.update(0.016, 0);
+
+      this.input.attach(this.renderer.domElement);
+      this.input.onAction((action) => this.handleAction(action));
+
+      try {
+        this.renderer.compile(this.sceneManager.scene, this.cameraController.camera);
+      } catch (err) {
+        console.warn('Shader pre-compile warning:', err);
+      }
+      if (this.isDisposed) return;
+      await report('Preparing Temple World');
+
+      // 11. Full warm-up render behind the opaque loading overlay before reveal
+      this.renderer.render(this.sceneManager.scene, this.cameraController.camera);
+      this.isInitialized = true;
+      try {
+        console.timeEnd('loading_end');
+      } catch {
+        // Ignore missing console timer
+      }
+      await report('Preparing Temple World');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to initialize temple world.';
+      this.callbacks.onWebglError(msg);
+      throw err;
+    }
+  }
+
+  public startLoop(): void {
+    if (this.isDisposed || !this.isInitialized || this.loopStarted) return;
+    this.loopStarted = true;
+    this.lastTimestamp = performance.now();
+    if (!this.contextLost && !this.pageHidden) {
+      this.scheduleNextFrame();
+    }
+  }
+
+  private cancelScheduledFrame(): void {
+    if (this.frameId) {
+      cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+      this.frameId = 0;
+    }
+  }
+
+  private wirePlayerCallbacks(): void {
     this.player.animator.onFootstep = () => {
       if (this.gameState === 'PLAYING' && this.player.isGrounded) {
         const flags = this.isSubwayActive()
@@ -184,39 +386,19 @@ export class GameEngine {
         this.particles.emitBurst(this.player.x, 0.12, this.player.z, 0xb8a482, 16, 4.6, 0.85, 9);
       }
     };
-
-    this.applySaveConfig(initialSave);
-    this.syncActiveWorldVisibility(this.activeBiomeId);
-    this.initMenuTrackForActiveWorld();
-    this.player.resetForRun();
-
-    // Wire inputs
-    this.input.attach(this.renderer.domElement);
-    this.input.onAction((action) => this.handleAction(action));
-
-    // Pre-warm shaders on hardware GPUs
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.sceneManager.scene, this.cameraController.camera);
-    }
-
-    this.onResizeBound = () => this.handleResize();
-    this.onContextLostBound = (e: Event) => {
-      e.preventDefault();
-      this.callbacks.onWebglError('Graphics context interrupted. Restoring...');
-    };
-    this.onContextRestoredBound = () => {
-      this.callbacks.onWebglError('');
-    };
-    window.addEventListener('resize', this.onResizeBound);
-    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
-    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
-
-    this.lastTimestamp = performance.now();
-    this.scheduleNextFrame();
   }
 
   public applySaveConfig(save: SaveData): void {
     this.save = save;
+    if (!this.isInitialized) return;
+    this.applySaveConfigInternal(save);
+    if (this.gameState === 'MENU' && this.lastMenuBiomeId !== this.activeBiomeId) {
+      this.coins.reset();
+      this.initMenuTrackForActiveWorld();
+    }
+  }
+
+  private applySaveConfigInternal(save: SaveData): void {
     const skinId = save.selectedSkins[save.selectedCharacter] || '';
     const custom = save.characterCustomizations?.[save.selectedCharacter];
     const outfitId = save.equippedOutfits?.[save.selectedCharacter];
@@ -226,13 +408,10 @@ export class GameEngine {
     this.syncActiveWorldVisibility(this.activeBiomeId);
     this.syncPlayerSkinLighting();
     this.applySettings(save.settings);
-    if (this.gameState === 'MENU' && this.lastMenuBiomeId !== this.activeBiomeId) {
-      this.coins.reset();
-      this.initMenuTrackForActiveWorld();
-    }
   }
 
   public previewBiome(biomeId: BiomeId): void {
+    if (!this.isInitialized) return;
     const changed = this.activeBiomeId !== biomeId;
     this.activeBiomeId = biomeId;
     this.sceneManager.applyBiome(getBiomeById(biomeId), this.materials);
@@ -254,7 +433,10 @@ export class GameEngine {
     this.subwayTrack.group.visible = useSubway;
     this.track.group.visible = !useSubway;
     if (useSubway) {
-      this.subwayTrack.ensureLoaded();
+      this.track.clearAll();
+      void this.subwayTrack.ensureLoaded();
+    } else {
+      this.subwayTrack.clearAll();
     }
   }
 
@@ -277,20 +459,22 @@ export class GameEngine {
 
   public applySettings(settings: GameSettings): void {
     this.audio.applySettings(settings);
+    if (!this.cameraController || !this.sceneManager) return;
     this.cameraController.setSensitivity(settings.cameraSensitivity);
     this.input.setInvertHorizontal(settings.invertHorizontal);
     this.sceneManager.applyShadowQuality(settings.shadowQuality, this.renderer);
 
     if (!this.isSoftwareGl) {
       const cap =
-        settings.graphicsQuality === 'low' ? 1.0 : settings.graphicsQuality === 'medium' ? 1.5 : 2.0;
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+        settings.graphicsQuality === 'low' ? 1.0 : settings.graphicsQuality === 'medium' ? 1.25 : 1.5;
+      this.renderer.setPixelRatio(getMobileDprCap(cap));
     }
   }
 
   public setGameState(state: GameState): void {
     this.gameState = state;
     this.input.setEnabled(state === 'PLAYING' || state === 'PAUSED');
+    if (!this.isInitialized) return;
     if (state === 'MENU') {
       this.audio.stopDeathVoice();
       this.player.resetForRun();
@@ -436,6 +620,7 @@ export class GameEngine {
   }
 
   private handleResize(): void {
+    if (!this.cameraController) return;
     const w = Math.max(1, this.container.clientWidth || window.innerWidth);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.cameraController.setAspect(w / h);
@@ -443,7 +628,7 @@ export class GameEngine {
   }
 
   private scheduleNextFrame(): void {
-    if (this.isDisposed) return;
+    if (this.isDisposed || this.contextLost || this.pageHidden || !this.loopStarted) return;
     if (this.isSoftwareGl) {
       this.afterDraw(() => this.tick());
     } else {
@@ -480,48 +665,63 @@ export class GameEngine {
   }
 
   private tick(): void {
-    if (this.isDisposed) return;
+    if (this.isDisposed || this.contextLost || this.pageHidden || !this.isInitialized) return;
 
-    const now = performance.now();
-    const rawDt = Math.max(0.001, (now - this.lastTimestamp) / 1000);
-    this.lastTimestamp = now;
-    const dt = Math.min(rawDt, 0.05);
+    try {
+      const now = performance.now();
+      const rawDt = Math.max(0.001, (now - this.lastTimestamp) / 1000);
+      this.lastTimestamp = now;
+      const dt = Math.min(rawDt, 0.05);
 
-    // FPS tracking
-    this.fpsSamples += 1;
-    this.fpsTimer += rawDt;
-    if (this.fpsTimer >= 0.5) {
-      this.measuredFps = Math.round(this.fpsSamples / this.fpsTimer);
-      this.fpsSamples = 0;
-      this.fpsTimer = 0;
+      // FPS tracking
+      this.fpsSamples += 1;
+      this.fpsTimer += rawDt;
+      if (this.fpsTimer >= 0.5) {
+        this.measuredFps = Math.round(this.fpsSamples / this.fpsTimer);
+        this.fpsSamples = 0;
+        this.fpsTimer = 0;
+      }
+
+      if (this.gameState === 'MENU' || this.gameState === 'LOADING') {
+        this.materials.updateAnimatedTextures(dt);
+        this.player.updateMenuIdle(dt);
+        this.coins.updatePreview(dt);
+        this.sceneManager.followPlayer(0);
+        this.cameraController.updateMenu(dt, this.player.group.position);
+        this.particles.update(dt, 0);
+      } else if (this.gameState === 'PLAYING') {
+        this.updatePlaying(dt);
+      } else if (this.gameState === 'GAMEOVER') {
+        // Gentle dramatic camera settle on Game Over
+        this.materials.updateAnimatedTextures(dt * 0.4);
+        this.cameraController.updateChase(
+          dt,
+          this.player.group.position,
+          0,
+          0,
+          false,
+          false,
+          true
+        );
+        this.particles.update(dt, this.player.z);
+      }
+      // PAUSED freezes all simulation physics, timers, and animations!
+
+      this.renderer.render(this.sceneManager.scene, this.cameraController.camera);
+      if (!this.firstFrameLogged && this.gameState === 'MENU') {
+        this.firstFrameLogged = true;
+        try {
+          console.timeEnd('first_visible_frame');
+        } catch {
+          // Ignore missing timer
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Rendering error occurred.';
+      this.callbacks.onWebglError(msg);
+      return;
     }
 
-    if (this.gameState === 'MENU' || this.gameState === 'LOADING') {
-      this.materials.updateAnimatedTextures(dt);
-      this.player.updateMenuIdle(dt);
-      this.coins.updatePreview(dt);
-      this.sceneManager.followPlayer(0);
-      this.cameraController.updateMenu(dt, this.player.group.position);
-      this.particles.update(dt, 0);
-    } else if (this.gameState === 'PLAYING') {
-      this.updatePlaying(dt);
-    } else if (this.gameState === 'GAMEOVER') {
-      // Gentle dramatic camera settle on Game Over
-      this.materials.updateAnimatedTextures(dt * 0.4);
-      this.cameraController.updateChase(
-        dt,
-        this.player.group.position,
-        0,
-        0,
-        false,
-        false,
-        true
-      );
-      this.particles.update(dt, this.player.z);
-    }
-    // PAUSED freezes all simulation physics, timers, and animations!
-
-    this.renderer.render(this.sceneManager.scene, this.cameraController.camera);
     this.scheduleNextFrame();
   }
 
@@ -949,23 +1149,23 @@ export class GameEngine {
 
   public dispose(): void {
     this.isDisposed = true;
-    cancelAnimationFrame(this.frameId);
-    window.clearTimeout(this.frameId);
+    this.cancelScheduledFrame();
     window.removeEventListener('resize', this.onResizeBound);
+    document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     this.input.detach();
     this.audio.dispose();
-    this.track.dispose();
-    this.subwayTrack.dispose();
-    this.obstacles.dispose();
-    this.coins.dispose();
-    this.powerUps.dispose();
-    this.particles.dispose();
-    this.player.dispose();
-    this.sceneManager.dispose();
-    this.materials.dispose();
+    this.track?.dispose();
+    this.subwayTrack?.dispose();
+    this.obstacles?.dispose();
+    this.coins?.dispose();
+    this.powerUps?.dispose();
+    this.particles?.dispose();
+    this.player?.dispose();
+    this.sceneManager?.dispose();
+    this.materials?.dispose();
     this.renderer.dispose();
   }
 }

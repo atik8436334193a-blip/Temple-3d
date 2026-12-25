@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { BiomeDefinition } from '../types/game';
 
+function shouldAvoidMipmaps(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /; wv\)|\bAndroid\b/i.test(navigator.userAgent);
+}
+
 /**
  * Procedural PBR Texture & Material library with zero external URL dependencies.
  * Generates high-detail ancient stone, weathered timber planks, jungle moss,
@@ -31,9 +36,11 @@ export class MaterialLibrary {
   private readonly waterTex: THREE.CanvasTexture;
   private readonly shadowTex: THREE.CanvasTexture;
   private readonly dustTex: THREE.CanvasTexture;
+  private readonly avoidMipmaps: boolean;
 
   constructor(maxAnisotropy: number) {
-    const aniso = Math.min(8, Math.max(1, maxAnisotropy));
+    this.avoidMipmaps = shouldAvoidMipmaps();
+    const aniso = this.avoidMipmaps ? 1 : Math.min(4, Math.max(1, maxAnisotropy));
 
     const stonePair = this.createStoneTextures(aniso);
     this.stoneAlbedoTex = stonePair.albedo;
@@ -254,12 +261,22 @@ export class MaterialLibrary {
     albedo.wrapT = THREE.RepeatWrapping;
     albedo.repeat.set(2, 5);
     albedo.anisotropy = aniso;
+    if (this.avoidMipmaps) {
+      albedo.generateMipmaps = false;
+      albedo.minFilter = THREE.LinearFilter;
+      albedo.magFilter = THREE.LinearFilter;
+    }
 
     const bump = new THREE.CanvasTexture(c2);
     bump.wrapS = THREE.RepeatWrapping;
     bump.wrapT = THREE.RepeatWrapping;
     bump.repeat.set(2, 5);
     bump.anisotropy = aniso;
+    if (this.avoidMipmaps) {
+      bump.generateMipmaps = false;
+      bump.minFilter = THREE.LinearFilter;
+      bump.magFilter = THREE.LinearFilter;
+    }
 
     return { albedo, bump };
   }
@@ -307,12 +324,22 @@ export class MaterialLibrary {
     albedo.wrapT = THREE.RepeatWrapping;
     albedo.repeat.set(1, 3);
     albedo.anisotropy = aniso;
+    if (this.avoidMipmaps) {
+      albedo.generateMipmaps = false;
+      albedo.minFilter = THREE.LinearFilter;
+      albedo.magFilter = THREE.LinearFilter;
+    }
 
     const bump = new THREE.CanvasTexture(c2);
     bump.wrapS = THREE.RepeatWrapping;
     bump.wrapT = THREE.RepeatWrapping;
     bump.repeat.set(1, 3);
     bump.anisotropy = aniso;
+    if (this.avoidMipmaps) {
+      bump.generateMipmaps = false;
+      bump.minFilter = THREE.LinearFilter;
+      bump.magFilter = THREE.LinearFilter;
+    }
 
     return { albedo, bump };
   }
@@ -344,6 +371,11 @@ export class MaterialLibrary {
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(2, 6);
     tex.anisotropy = aniso;
+    if (this.avoidMipmaps) {
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+    }
     return tex;
   }
 
@@ -361,6 +393,11 @@ export class MaterialLibrary {
     ctx.fillRect(0, 0, size, size);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
+    if (this.avoidMipmaps) {
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+    }
     return tex;
   }
 
@@ -378,6 +415,11 @@ export class MaterialLibrary {
     ctx.fillRect(0, 0, size, size);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
+    if (this.avoidMipmaps) {
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+    }
     return tex;
   }
 

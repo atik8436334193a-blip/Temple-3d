@@ -97,8 +97,9 @@ export const CharacterPreviewCanvas: React.FC<CharacterPreviewCanvasProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    const lowEndPreview = (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4) <= 2;
+    renderer.shadowMap.enabled = !isSoftwareGl && !lowEndPreview;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const w = Math.max(1, host.clientWidth || 320);

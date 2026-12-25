@@ -2,44 +2,30 @@ import React, { useEffect, useState } from 'react';
 import { LOADING_TIPS } from '../data/gameData';
 
 interface LoadingScreenProps {
-  onComplete: () => void;
+  progress: number;
+  stageLabel?: string;
+  error?: string | null;
+  fading?: boolean;
 }
 
-export const LoadingScreen: React.FC<LoadingScreenProps> = ({ onComplete }) => {
-  const [progress, setProgress] = useState(8);
+export const LoadingScreen: React.FC<LoadingScreenProps> = ({
+  progress,
+  stageLabel = 'Preparing Temple World',
+  error = null,
+  fading = false,
+}) => {
   const [tipIdx, setTipIdx] = useState(() => Math.floor(Math.random() * LOADING_TIPS.length));
-  const [fading, setFading] = useState(false);
+  const clampedProgress = Math.max(0, Math.min(100, Math.round(progress)));
 
   useEffect(() => {
-    const start = performance.now();
-    const duration = 1250; // Snappy, deterministic load that can never hang
-    let rafId = 0;
-    let doneTimer = 0;
-
-    const step = (now: number) => {
-      const t = Math.min(1, (now - start) / duration);
-      // Smooth ease-out progress curve
-      const eased = 1 - Math.pow(1 - t, 2.4);
-      setProgress(Math.round(8 + eased * 92));
-      if (t < 1) {
-        rafId = requestAnimationFrame(step);
-      } else {
-        setFading(true);
-        doneTimer = window.setTimeout(onComplete, 260);
-      }
-    };
-
-    rafId = requestAnimationFrame(step);
     const tipInterval = window.setInterval(() => {
       setTipIdx((prev) => (prev + 1) % LOADING_TIPS.length);
     }, 2800);
 
     return () => {
-      cancelAnimationFrame(rafId);
-      window.clearTimeout(doneTimer);
       window.clearInterval(tipInterval);
     };
-  }, [onComplete]);
+  }, []);
 
   return (
     <div
@@ -133,21 +119,29 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ onComplete }) => {
       {/* Bottom progress bar & adventure tip */}
       <div className="relative z-10 w-full max-w-lg">
         <div className="flex items-center justify-between text-xs text-[#d6cdb9] mb-2">
-          <span>Preparing Temple World</span>
-          <span className="font-mono-num text-[#f0c75e] font-semibold">{progress}%</span>
+          <span>{error ? 'Loading interrupted' : stageLabel}</span>
+          <span className="font-mono-num text-[#f0c75e] font-semibold">{clampedProgress}%</span>
         </div>
         <div className="h-2.5 w-full overflow-hidden rounded-full bg-black/60 border border-[#d4a537]/30">
           <div
-            className="h-full rounded-full transition-[width] duration-100 ease-out"
+            className="h-full rounded-full transition-[width] duration-150 ease-out"
             style={{
-              width: `${progress}%`,
-              background: 'linear-gradient(90deg, #9d6f1b 0%, #e7bc55 65%, #fff0b3 100%)',
+              width: `${clampedProgress}%`,
+              background: error
+                ? 'linear-gradient(90deg, #8b2a2a 0%, #d45b5b 100%)'
+                : 'linear-gradient(90deg, #9d6f1b 0%, #e7bc55 65%, #fff0b3 100%)',
             }}
           />
         </div>
-        <p className="mt-4 text-center text-xs text-[#b8b3a6] leading-relaxed">
-          Tip: {LOADING_TIPS[tipIdx]}
-        </p>
+        {error ? (
+          <p className="mt-4 text-center text-xs text-[#f2b8b5] leading-relaxed break-words">
+            {error}
+          </p>
+        ) : (
+          <p className="mt-4 text-center text-xs text-[#b8b3a6] leading-relaxed">
+            Tip: {LOADING_TIPS[tipIdx]}
+          </p>
+        )}
       </div>
     </div>
   );
